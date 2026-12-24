@@ -15,6 +15,13 @@ if [ -z "$python" ]; then
 		[ -x "$candidate" ] && { python="$candidate"; break; }
 	done
 fi
+subscription_cache="${AGENT_USAGE_CACHE_DIR:-}"
+if [ -z "$subscription_cache" ] && [ -n "$python" ]; then
+	subscription_cache="$("$python" "$DIR/context.py" --cache-dir 2>/dev/null)"
+fi
+# Never fall back to the old, account-agnostic cache.
+subscription_cache="${subscription_cache:-$HOME/.cache/claude-usage/subscriptions/unknown}"
+export AGENT_USAGE_CACHE_DIR="$subscription_cache"
 if [ -n "$python" ]; then
 	("$python" "$DIR/subscriptions.py" --providers "$providers" --ttl "$refresh_interval" --cursor-resolve "$cursor_resolve" >/dev/null 2>&1 &) 2>/dev/null
 fi
@@ -23,7 +30,7 @@ subscription_segment() {
 	local provider="$1" label pct="" reset="" updated=0 status=loading key value window
 	local current_pct="" current_reset="" week_pct="" week_reset=""
 	label="$(get_tmux_option "@agent_usage_${provider}_label" "$provider")"
-	if [ -f "$HOME/.cache/claude-usage/subscriptions/$provider" ]; then
+	if [ -f "$subscription_cache/$provider" ]; then
 		while IFS='=' read -r key value; do
 			case "$key" in
 			PCT) pct="$value" ;;
@@ -35,7 +42,7 @@ subscription_segment() {
 			UPDATED_AT) updated="$value" ;;
 			STATUS) status="$value" ;;
 			esac
-		done <"$HOME/.cache/claude-usage/subscriptions/$provider"
+		done <"$subscription_cache/$provider"
 	fi
 	if [ "$provider" = chatgpt ]; then
 		window="$(get_tmux_option @agent_usage_chatgpt_window weekly)"

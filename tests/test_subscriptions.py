@@ -18,6 +18,13 @@ SPEC.loader.exec_module(MODULE)
 
 
 class ParserTests(unittest.TestCase):
+    def setUp(self):
+        environment = patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        for name in ('PI_CODING_AGENT_DIR', 'AGENT_USAGE_CACHE_DIR', 'AGENT_USAGE_PROFILE_UNKNOWN'):
+            os.environ.pop(name, None)
+
     def test_chatgpt_window_duration_not_position(self):
         values = MODULE.parse_chatgpt({'rate_limit': {'primary_window': {
             'used_percent': 13, 'limit_window_seconds': 604800, 'reset_at': 2000000000}}})
@@ -113,7 +120,8 @@ class RenderTests(unittest.TestCase):
         self.tmux('set', '-g', '@agent_usage_providers', 'chatgpt,cursor')
         self.tmux('set', '-g', '@agent_usage_chatgpt_label', 'chatgpt')
         self.tmux('set', '-g', '@claude_usage_style', 'gauge')
-        self.env = dict(os.environ, HOME=str(self.home), PATH=f'{self.home}:{os.environ["PATH"]}')
+        self.env = dict(os.environ, HOME=str(self.home), PATH=f'{self.home}:{os.environ["PATH"]}',
+                        AGENT_USAGE_CACHE_DIR=str(self.cache), PI_CODING_AGENT_DIR=str(self.home / '.pi/agent'))
 
     def tmux(self, *args):
         return subprocess.check_output(['tmux', '-S', self.socket, '-f', '/dev/null', *args], text=True)
@@ -126,6 +134,15 @@ class RenderTests(unittest.TestCase):
         now = int(time.time()) - age
         (self.cache / 'chatgpt').write_text(f'WEEK_PCT=13\nWEEK_RESET={reset}\nSTATUS={status}\nUPDATED_AT={now}\n')
         (self.cache / 'cursor').write_text(f'PCT=0\nRESET={reset}\nSTATUS={status}\nUPDATED_AT={now}\n')
+
+    def test_entrypoint_passes_active_pane_to_context_wrapper(self):
+        self.tmux('set', '-g', 'status-right', '#{claude_usage}')
+        subprocess.check_call(['bash', str(ROOT / 'claude-usage.tmux')], env=self.env)
+        status = self.tmux('show', '-gqv', 'status-right')
+        self.assertIn('scripts/context.py', status)
+        self.assertIn('--pane-pid #{pane_pid}', status)
+        self.assertIn('--pane-tty #{pane_tty}', status)
+        self.assertNotIn('#{claude_usage}', status)
 
     def test_two_subscriptions_with_existing_gauges(self):
         self.seed()

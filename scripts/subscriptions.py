@@ -113,13 +113,18 @@ def request(url, headers, resolve='', body=None):
 
 
 def pi_auth_path(home):
-    return home / '.pi/agent/auth.json'
+    if os.environ.get('AGENT_USAGE_PROFILE_UNKNOWN') == '1':
+        raise UsageError('unknown_profile')
+    agent_dir = os.environ.get('PI_CODING_AGENT_DIR')
+    return (Path(agent_dir).expanduser() if agent_dir else home / '.pi/agent').resolve() / 'auth.json'
 
 
-def refresh_pi_openai(home):
+def refresh_pi_openai(home, data=None):
     path = pi_auth_path(home)
-    data = load_json(path)
-    cred = data.get('openai') or {}
+    data = load_json(path) if data is None else data
+    if load_json(path) != data:
+        raise UsageError('auth_changed')
+    cred = dict(data.get('openai') or {})
     client_id, refresh_token = cred.get('clientId'), cred.get('refresh')
     if not client_id or not refresh_token:
         raise UsageError('auth')
@@ -135,6 +140,9 @@ def refresh_pi_openai(home):
     expires_in = token.get('expires_in')
     if not isinstance(access, str) or not isinstance(refresh, str) or not number(expires_in):
         raise UsageError('auth')
+    if load_json(path) != data:
+        raise UsageError('auth_changed')
+    data = dict(data)
     cred['access'] = access
     cred['refresh'] = refresh
     cred['expires'] = int(time.time() * 1000 + expires_in * 1000 - 180000)
@@ -147,16 +155,16 @@ def refresh_pi_openai(home):
     return cred
 
 
-def fetch_chatgpt(home):
+def fetch_chatgpt(home, auth_data=None):
     path = pi_auth_path(home)
-    data = load_json(path)
+    data = load_json(path) if auth_data is None else auth_data
     cred = data.get('openai-codex') or data.get('openai') or {}
     token = cred.get('access')
     if not token:
         raise UsageError('missing_auth')
     expires = cred.get('expires')
     if data.get('openai-codex') is None and number(expires) and expires <= (time.time() + 60) * 1000:
-        cred = refresh_pi_openai(home)
+        cred = refresh_pi_openai(home, data)
         token = cred.get('access')
     if not token:
         raise UsageError('auth')
@@ -167,8 +175,10 @@ def fetch_chatgpt(home):
     return parse_chatgpt(request('https://chatgpt.com/backend-api/wham/usage', headers))
 
 
-def fetch_cursor(home, resolve):
-    auth = load_json(home / '.pi/agent/auth.json').get('cursor') or {}
+def fetch_cursor(home, resolve, auth_data=None):
+    path = pi_auth_path(home)
+    data = load_json(path) if auth_data is None else auth_data
+    auth = data.get('cursor') or {}
     token = auth.get('access')
     if not token:
         raise UsageError('missing_auth')
@@ -187,7 +197,7 @@ def read_cache(path):
         return {}
 
 
-def refresh(provider, home, cache, ttl, force, resolve):
+def refresh(provider, home, cache, ttl, force, resolve, auth_data=None):
     path = cache / provider
     with (cache / (provider + '.lock')).open('a') as lock:
         try:
@@ -200,7 +210,10 @@ def refresh(provider, home, cache, ttl, force, resolve):
         if not force and attempted.isdigit() and 0 <= now - int(attempted) < ttl:
             return
         try:
-            values = fetch_chatgpt(home) if provider == 'chatgpt' else fetch_cursor(home, resolve)
+            if auth_data is None:
+                values = fetch_chatgpt(home) if provider == 'chatgpt' else fetch_cursor(home, resolve)
+            else:
+                values = fetch_chatgpt(home, auth_data) if provider == 'chatgpt' else fetch_cursor(home, resolve, auth_data)
             values.update(UPDATED_AT=now, STATUS='ok')
         except UsageError as exc:
             values = dict(old, STATUS=str(exc))
@@ -225,11 +238,25 @@ def main():
     parser.add_argument('--cursor-resolve', default='')
     args = parser.parse_args()
     home = Path.home()
-    cache = home / '.cache/claude-usage/subscriptions'
+    from context import cache_directory
+    agent_dir = None if os.environ.get('AGENT_USAGE_PROFILE_UNKNOWN') == '1' else pi_auth_path(home).parent
+    # Bind the cache key and both requests to one credential snapshot. A login
+    # can change after rendering or during a request; never trust its old key.
+    try:
+        auth_contents = (agent_dir / 'auth.json').read_bytes() if agent_dir is not None else None
+    except OSError:
+        auth_contents = None
+    try:
+        auth_data = json.loads(auth_contents) if auth_contents else {}
+    except (ValueError, UnicodeError):
+        auth_data = {}
+    if not isinstance(auth_data, dict):
+        auth_data = {}
+    cache = cache_directory(home, agent_dir, auth_contents=auth_contents)
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     providers = [p for p in dict.fromkeys(args.providers.split(',')) if p in ('chatgpt', 'cursor')]
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-        futures = [executor.submit(refresh, p, home, cache, max(15, args.ttl), args.force, args.cursor_resolve) for p in providers]
+        futures = [executor.submit(refresh, p, home, cache, max(15, args.ttl), args.force, args.cursor_resolve, auth_data) for p in providers]
         for future in futures:
             future.result()
 
