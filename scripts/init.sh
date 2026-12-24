@@ -95,9 +95,9 @@ run_doctor() (
 
 	if command -v tmux >/dev/null 2>&1 && tmux info >/dev/null 2>&1; then
 		wired="$(tmux show-option -gqv status-left 2>/dev/null)$(tmux show-option -gqv status-right 2>/dev/null)"
-		if printf '%s' "$wired" | grep -q 'segment.sh'; then
+		if grep -qE 'segment\.sh|context\.py' <<<"$wired"; then
 			echo "  ✓ segment present in your tmux status line"
-		elif printf '%s' "$wired" | grep -q 'claude_usage'; then
+		elif grep -q 'claude_usage' <<<"$wired"; then
 			echo "  ✗ '#{claude_usage}' not expanded yet — load the plugin (TPM: prefix + I)"
 			problems=1
 		else

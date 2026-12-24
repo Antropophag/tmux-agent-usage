@@ -65,7 +65,7 @@ should_write() {
 
 # Only write when we actually have usage data, so a render without rate_limits
 # (older clients, transient nulls) never clobbers a good cache.
-if printf '%s' "$data" | grep -q 'PCT=[0-9]' && should_write; then
+if grep -q 'PCT=[0-9]' <<<"$data" && should_write; then
 	mkdir -p "$CACHE_DIR"
 	{
 		printf '%s\n' "$data"
